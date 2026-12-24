@@ -447,32 +447,63 @@ const heroText = () => $$('[data-scramble="manual"]', hero);
 const heroGV = () => $$('.gv[data-gv-manual]', hero).map(w => w._gv);
 
 /* ---------- before / after in one frame: the source lies over the result and is cut off at x (0..1 from the left), so
-   the source shows left of x and the result right of it. At x a narrow band of code characters keeps changing. The band
-   sweeps across once (source -> result), comes to rest in the middle, and follows the pointer while it is over the frame. */
+   the source shows left of x and the result right of it. A thin line stands at x. Towards the line both videos turn into
+   characters: a canvas over the frame darkens the picture near the line and draws it there as code characters in the
+   picture's own colours, fading out with the distance from the line. The line sweeps across once (source -> result),
+   comes to rest in the middle, and follows the pointer while it is over the frame. */
 const cmps = [];
 class Cmp {
   constructor(f) {
     this.f = f; f._cmp = this; this.x = 1; this.tw = 0; this.busy = false; this.over = false; this.idleId = 0;
-    this.c = f.querySelector('canvas.cmp-band'); this.ctx = this.c.getContext('2d');
-    this.cells = []; this.rows = 0;
+    this.tx = 1; this.fid = 0; this.fdone = null;
+    this.c = f.querySelector('canvas.cmp-fx'); this.ctx = this.c.getContext('2d');
+    this.vOut = f.querySelector('.cmp-out'); this.vSrc = f.querySelector('.cmp-src');
+    this.o = document.createElement('canvas'); this.ox = this.o.getContext('2d');           // the coloured characters of one frame
+    this.m = document.createElement('canvas'); this.mx = this.m.getContext('2d');           // white characters on the cell grid
+    this.k = document.createElement('canvas'); this.kx = this.k.getContext('2d');           // one pixel per cell: its colour
+    this.q = document.createElement('canvas'); this.qx = this.q.getContext('2d', { willReadFrequently: true });   // a video at one pixel per cell
+    this.W = 0; this.cols = 0; this.rows = 0; this.cS = null; this.cO = null; this.at = 0;
     this.set(1);
     const at = e => { const r = f.getBoundingClientRect(); return Math.min(0.97, Math.max(0.03, (e.clientX - r.left) / r.width)); };
     let down = null;
     f.addEventListener('pointermove', e => {
       if (this.busy) return;
-      if (e.pointerType === 'mouse') { this.stop(); this.set(at(e)); return; }
-      if (down && Math.abs(e.clientX - down.x) > 6) { down.moved = true; f._dragged = true; this.stop(); this.set(at(e)); }
+      if (e.pointerType === 'mouse') { this.follow(at(e)); return; }
+      if (down && Math.abs(e.clientX - down.x) > 6) { down.moved = true; f._dragged = true; this.idleId++; this.follow(at(e)); }
     });
     f.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') down = { x: e.clientX, moved: false }; });
-    const up = () => { if (down && !down.moved) f._dragged = false; down = null; };
+    const up = () => { if (down && !down.moved) f._dragged = false; else if (down && !this.busy) this.idle(2600); down = null; };
     f.addEventListener('pointerup', up);
     f.addEventListener('pointercancel', up);
     f.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') { this.over = true; this.idleId++; } });
     f.addEventListener('pointerleave', e => {
       if (e.pointerType !== 'mouse') return;
       this.over = false;
-      if (!this.busy) this.to(0.5, 380).then(ok => { if (ok) this.idle(2200); });
+      if (!this.busy) this.follow(0.5, () => { if (!this.over) this.idle(1800); });
     });
+  }
+  /* the line glides after the pointer with a little inertia, never jumps: each frame it covers a share of what is left
+     to its goal; a new pointer position only moves the goal */
+  follow(tx, done) {
+    this.tx = tx; this.fdone = done || null;
+    if (this.fid && this.fid === this.tw) return;
+    const id = this.fid = ++this.tw;
+    let last = performance.now();
+    const step = now => {
+      if (id !== this.tw) return;
+      const k = 1 - Math.exp(-Math.min(64, now - last) / 90);
+      last = now;
+      const nx = this.x + (this.tx - this.x) * k;
+      if (Math.abs(this.tx - nx) < 0.0012) {
+        this.set(this.tx); this.fid = 0; this.tw++;
+        const d = this.fdone; this.fdone = null;
+        if (d) d();
+        return;
+      }
+      this.set(nx);
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
   /* left alone, the band drifts slowly to one side and the other, so that source and result are each seen nearly whole
      (also where there is no pointer to move it with) */
@@ -493,6 +524,81 @@ class Cmp {
     this.f.style.setProperty('--x', x.toFixed(4));
     this.f.classList.toggle('no-src', x < 0.2);
     this.f.classList.toggle('no-out', x > 0.8);
+    this.draw();
+  }
+  get edge() { return this.W ? this.D / this.W : 0.2; }        // how far outside the frame the line has to be for a clean picture
+  layout() {                         // the cell grid and the white characters on it; again when the frame changes size
+    const r = this.c.getBoundingClientRect();
+    if (!r.width || !r.height) return false;
+    const dpr = Math.min(2, window.devicePixelRatio || 1), W = Math.round(r.width * dpr), H = Math.round(r.height * dpr);
+    if (W === this.W && H === this.H) return true;
+    this.W = W; this.H = H; this.dpr = dpr;
+    this.cw = 6.1 * dpr; this.ch = 11 * dpr;
+    this.cols = Math.ceil(W / this.cw); this.rows = Math.ceil(H / this.ch);
+    this.D = Math.max(16, 0.075 * r.width) * dpr;              // half-width of the zone in which the picture is characters: kept narrow
+    for (const c of [this.c, this.o, this.m]) { c.width = W; c.height = H; }
+    this.k.width = this.q.width = this.cols; this.k.height = this.q.height = this.rows;
+    const text = CODE.join('').replace(/\s+/g, '') || NOISE, x = this.mx;
+    x.clearRect(0, 0, W, H);
+    x.font = '500 ' + (9.6 * dpr) + 'px ' + monoFam(); x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#fff';
+    for (let rr = 0; rr < this.rows; rr++) for (let cc = 0; cc < this.cols; cc++) {
+      x.fillText(text[(rr * this.cols + cc + rr * 7) % text.length], (cc + 0.5) * this.cw, (rr + 0.5) * this.ch);
+    }
+    this.cS = this.cO = null;
+    return true;
+  }
+  sample(v) {                        // the video at one pixel per cell, cropped as the frame crops it (object-fit: cover)
+    if (!v || v.readyState < 2 || !v.videoWidth) return null;
+    const vw = v.videoWidth, vh = v.videoHeight, k = Math.max(this.W / vw, this.H / vh), sw = this.W / k, sh = this.H / k;
+    try {
+      this.qx.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, this.cols, this.rows);
+      return this.qx.getImageData(0, 0, this.cols, this.rows).data;
+    } catch (e) { return null; }
+  }
+  tick(now) {                        // a few times a second: the colours of the cells follow the videos, a few characters change
+    const r = this.f.getBoundingClientRect();
+    if (!r.height || r.bottom < 0 || r.top > innerHeight || !this.layout()) return;
+    this.cS = this.sample(this.vSrc) || this.cS;
+    this.cO = this.sample(this.vOut) || this.cO;
+    const x = this.mx, n = Math.max(2, (this.cols * this.rows * 0.012) | 0);
+    for (let i = 0; i < n; i++) {
+      const cc = (Math.random() * this.cols) | 0, rr = (Math.random() * this.rows) | 0;
+      x.clearRect(cc * this.cw, rr * this.ch, this.cw, this.ch);
+      x.fillText(pick(NOISE), (cc + 0.5) * this.cw, (rr + 0.5) * this.ch);
+    }
+    this.draw();
+  }
+  fade(x, X, a1) {                   // across the zone: nothing at its rims, a1 at the line
+    const g = x.createLinearGradient(X - this.D, 0, X + this.D, 0);
+    for (let i = 0; i <= 12; i++) {
+      const t = i / 12, d = 1 - Math.abs(2 * t - 1), e = d * d * (3 - 2 * d);
+      g.addColorStop(t, 'rgba(10,12,13,' + (a1 * e).toFixed(3) + ')');
+    }
+    return g;
+  }
+  draw() {
+    if (!this.W) return;
+    const W = this.W, H = this.H, X = this.x * W, D = this.D, c = this.ctx, o = this.ox;
+    c.clearRect(0, 0, W, H);
+    if (X < -D || X > W + D || !(this.cS || this.cO)) return;
+    // the colour of every cell: the source's left of the line, the result's right of it, lifted a little so that dark parts still read
+    const im = this.kx.createImageData(this.cols, this.rows), d = im.data, split = X / this.cw;
+    for (let rr = 0, p = 0; rr < this.rows; rr++) for (let cc = 0; cc < this.cols; cc++, p += 4) {
+      const src = (cc + 0.5 < split ? this.cS : this.cO) || this.cS || this.cO;
+      d[p] = Math.min(255, src[p] * 0.92 + 34); d[p + 1] = Math.min(255, src[p + 1] * 0.92 + 34); d[p + 2] = Math.min(255, src[p + 2] * 0.92 + 34); d[p + 3] = 255;
+    }
+    this.kx.putImageData(im, 0, 0);
+    o.globalCompositeOperation = 'copy';
+    o.drawImage(this.m, 0, 0);
+    o.globalCompositeOperation = 'source-in';
+    o.imageSmoothingEnabled = false;
+    o.drawImage(this.k, 0, 0, this.cols, this.rows, 0, 0, this.cols * this.cw, this.rows * this.ch);
+    o.globalCompositeOperation = 'destination-in';
+    o.fillStyle = this.fade(o, X, 1);
+    o.fillRect(0, 0, W, H);
+    c.fillStyle = this.fade(c, X, 0.9);            // the picture goes dark towards the line ...
+    c.fillRect(X - D, 0, 2 * D, H);
+    c.drawImage(this.o, 0, 0);                     // ... and its characters come up
   }
   stop() { this.tw++; }
   to(x1, ms) {
@@ -507,41 +613,22 @@ class Cmp {
       requestAnimationFrame(step);
     });
   }
-  reset() { this.idleId++; this.stop(); this.busy = false; this.set(RM ? 0.5 : 1); }
+  reset() { this.idleId++; this.stop(); this.busy = false; this.set(RM ? 0.5 : 1 + this.edge + 0.02); }      // the whole source, the line outside
   async sweep() {                    // the code passes over the source and leaves the result, then both stay in view
     if (RM) { this.set(0.5); return; }
     this.idleId++;
     this.busy = true;
-    const ok = await this.to(0, 1500);
-    if (ok) { await sleep(900); await this.to(0.5, 760); }
+    const ok = await this.to(-this.edge - 0.02, 1700);         // all the way across: the whole result, the line outside
+    if (ok) { await sleep(900); await this.to(0.5, 900); }
     this.busy = false;
     if (ok && !this.over) this.idle(2600);
   }
-  tick() {                           // a few characters of the band change
-    const r = this.c.getBoundingClientRect();
-    if (!r.height || r.bottom < 0 || r.top > innerHeight) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1), w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
-    const fs = 10 * dpr, ch = Math.round(12 * dpr), cw = w / 2, rows = Math.ceil(h / ch);
-    const x = this.ctx;
-    if (this.c.width !== w || this.c.height !== h || rows !== this.rows) {
-      this.c.width = w; this.c.height = h; this.rows = rows; this.cells = [];
-      x.fillStyle = 'rgba(10,12,13,.8)'; x.fillRect(0, 0, w, h);
-    }
-    x.font = '500 ' + fs + 'px ' + monoFam(); x.textAlign = 'center'; x.textBaseline = 'middle';
-    const n = rows * 2, first = !this.cells.length;
-    for (let i = 0; i < n; i++) {
-      if (!first && Math.random() > 0.22) continue;
-      const cx = (i % 2) * cw, cy = ((i / 2) | 0) * ch;
-      this.cells[i] = pick(NOISE);
-      x.clearRect(cx, cy, cw, ch);
-      x.fillStyle = 'rgba(10,12,13,.8)'; x.fillRect(cx, cy, cw, ch);
-      x.fillStyle = 'rgba(197,245,60,' + (0.5 + Math.random() * 0.5).toFixed(2) + ')';
-      x.fillText(this.cells[i], cx + cw / 2, cy + ch / 2);
-    }
-  }
 }
 $$('[data-cmp]').forEach(f => cmps.push(new Cmp(f)));
-if (cmps.length) setInterval(() => { if (!document.hidden) cmps.forEach(c => c.tick()); }, 110);
+if (cmps.length) {
+  setInterval(() => { if (!document.hidden) cmps.forEach(c => c.tick()); }, 90);
+  window.addEventListener('resize', () => cmps.forEach(c => { c.W = 0; }));
+}
 const heroCmp = () => cmps.filter(c => hero && hero.contains(c.f));
 
 /* A: the whole hero is a field of changing characters -> they settle into the script -> the title forms out of them.
