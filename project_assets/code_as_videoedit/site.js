@@ -6,7 +6,7 @@
 'use strict';
 const root = document.documentElement;
 const Q = new URLSearchParams(location.search);
-const RM = window.matchMedia('(prefers-reduced-motion: reduce)').matches || Q.has('still');
+const RM = Q.has('still');      // the animations play whatever the system's reduce-motion setting says; ?still turns them off
 const NOISE = 'abcdefghijklmnopqrstuvwxyz0123456789{}[]()<>=+-*/;:._#$%&|^~!?';
 const WIDE = '｛｝［］（）＜＞＝＋－＊／；：＃＄％＆｜０１２３４５６７８９';
 const RAMP = " .`'-:,;~=+*<>!?/|()[]{}iltfjxvczsuonaeykhdbpqgmw#%&$@8BWM";   // light to dense
