@@ -22,16 +22,18 @@ try { CODE = JSON.parse(document.getElementById('cav-code').textContent); } catc
 const monoFam = () => getComputedStyle(document.body).getPropertyValue('--mono').trim() || 'monospace';
 
 /* ---------- 1 language */
-function setLang(l) {
+/* English unless the address says ?lang=zh or the visitor has picked Chinese with the switch; only that pick is remembered
+   (under a key of its own: what earlier versions stored on every visit is not read) */
+function setLang(l, keep) {
   root.dataset.lang = l;
-  try { localStorage.setItem('cav-lang', l); } catch (e) {}
+  if (keep) { try { localStorage.setItem('cav-lang-pick', l); } catch (e) {} }
   $$('[data-setlang]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.setlang === l)));
 }
 let lang0 = Q.get('lang');
-if (!lang0) { try { lang0 = localStorage.getItem('cav-lang'); } catch (e) {} }
-if (lang0 !== 'en' && lang0 !== 'zh') lang0 = /^zh\b/i.test(navigator.language || '') ? 'zh' : 'en';   // first visit: the browser's language
-setLang(lang0);
-$$('[data-setlang]').forEach(b => b.addEventListener('click', () => setLang(b.dataset.setlang)));
+if (!lang0) { try { lang0 = localStorage.getItem('cav-lang-pick'); } catch (e) {} }
+if (lang0 !== 'en' && lang0 !== 'zh') lang0 = 'en';
+setLang(lang0, false);
+$$('[data-setlang]').forEach(b => b.addEventListener('click', () => setLang(b.dataset.setlang, true)));
 
 /* ---------- 2 text scramble: every character keeps its place and width, a code glyph flickers over it until it settles */
 function prep(el) {
