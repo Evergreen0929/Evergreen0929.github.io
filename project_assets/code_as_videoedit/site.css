@@ -283,4 +283,9 @@ html.js .loop.go .st-fix,html.js .loop.go .st-plain{opacity:1;transition-delay:.
   .zoom-in{grid-template-columns:minmax(0,1fr)}
   .zoom video{max-height:40vh}
   .meta>div{grid-template-columns:1fr;gap:2px}
+  .cats a{white-space:normal}
+  .ticks,.segs{height:auto;display:flex;flex-wrap:wrap;gap:2px 14px}
+  .ticks>span,.segs>span,.ticks .t0,.ticks .tk,.ticks .tn,.segs .sg1,.segs .sg2{position:static;transform:none;white-space:normal}
+  .ticks .tn{margin-left:auto}
+  .ticks .tk{order:3;flex-basis:100%}
 }

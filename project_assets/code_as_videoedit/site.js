@@ -461,8 +461,8 @@ class Cmp {
     this.o = document.createElement('canvas'); this.ox = this.o.getContext('2d');           // the coloured characters of one frame
     this.m = document.createElement('canvas'); this.mx = this.m.getContext('2d');           // white characters on the cell grid
     this.k = document.createElement('canvas'); this.kx = this.k.getContext('2d');           // one pixel per cell: its colour
-    this.q = document.createElement('canvas'); this.qx = this.q.getContext('2d', { willReadFrequently: true });   // a video at one pixel per cell
-    this.W = 0; this.cols = 0; this.rows = 0; this.cS = null; this.cO = null; this.at = 0;
+    this.qS = document.createElement('canvas'); this.qO = document.createElement('canvas'); // each video at one pixel per cell
+    this.W = 0; this.cols = 0; this.rows = 0; this.hS = false; this.hO = false;
     this.set(1);
     const at = e => { const r = f.getBoundingClientRect(); return Math.min(0.97, Math.max(0.03, (e.clientX - r.left) / r.width)); };
     let down = null;
@@ -537,29 +537,29 @@ class Cmp {
     this.cols = Math.ceil(W / this.cw); this.rows = Math.ceil(H / this.ch);
     this.D = Math.max(16, 0.075 * r.width) * dpr;              // half-width of the zone in which the picture is characters: kept narrow
     for (const c of [this.c, this.o, this.m]) { c.width = W; c.height = H; }
-    this.k.width = this.q.width = this.cols; this.k.height = this.q.height = this.rows;
+    for (const c of [this.k, this.qS, this.qO]) { c.width = this.cols; c.height = this.rows; }
     const text = CODE.join('').replace(/\s+/g, '') || NOISE, x = this.mx;
     x.clearRect(0, 0, W, H);
     x.font = '500 ' + (9.6 * dpr) + 'px ' + monoFam(); x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#fff';
     for (let rr = 0; rr < this.rows; rr++) for (let cc = 0; cc < this.cols; cc++) {
       x.fillText(text[(rr * this.cols + cc + rr * 7) % text.length], (cc + 0.5) * this.cw, (rr + 0.5) * this.ch);
     }
-    this.cS = this.cO = null;
+    this.hS = this.hO = false;
     return true;
   }
-  sample(v) {                        // the video at one pixel per cell, cropped as the frame crops it (object-fit: cover)
-    if (!v || v.readyState < 2 || !v.videoWidth) return null;
-    const vw = v.videoWidth, vh = v.videoHeight, k = Math.max(this.W / vw, this.H / vh), sw = this.W / k, sh = this.H / k;
-    try {
-      this.qx.drawImage(v, (vw - sw) / 2, (vh - sh) / 2, sw, sh, 0, 0, this.cols, this.rows);
-      return this.qx.getImageData(0, 0, this.cols, this.rows).data;
-    } catch (e) { return null; }
+  sample(v, q) {                     // the video at one pixel per cell, cropped as the frame crops it (object-fit: cover)
+    if (!v || v.readyState < 2 || !v.videoWidth) return false;
+    const vw = v.videoWidth, vh = v.videoHeight, k = Math.max(this.W / vw, this.H / vh);
+    try {                            // the cell grid reaches a little past the frame: take the matching part of the video
+      q.getContext('2d').drawImage(v, (vw - this.W / k) / 2, (vh - this.H / k) / 2, this.cols * this.cw / k, this.rows * this.ch / k, 0, 0, this.cols, this.rows);
+      return true;
+    } catch (e) { return false; }
   }
   tick(now) {                        // a few times a second: the colours of the cells follow the videos, a few characters change
     const r = this.f.getBoundingClientRect();
     if (!r.height || r.bottom < 0 || r.top > innerHeight || !this.layout()) return;
-    this.cS = this.sample(this.vSrc) || this.cS;
-    this.cO = this.sample(this.vOut) || this.cO;
+    this.hS = this.sample(this.vSrc, this.qS) || this.hS;
+    this.hO = this.sample(this.vOut, this.qO) || this.hO;
     const x = this.mx, n = Math.max(2, (this.cols * this.rows * 0.012) | 0);
     for (let i = 0; i < n; i++) {
       const cc = (Math.random() * this.cols) | 0, rr = (Math.random() * this.rows) | 0;
@@ -576,29 +576,41 @@ class Cmp {
     }
     return g;
   }
+  /* near the line the picture is drawn in characters, in its own colours: each cell keeps the colour the video has there,
+     a tone darker, and its character is the same colour a tone lighter; nothing black is laid over the video */
   draw() {
     if (!this.W) return;
-    const W = this.W, H = this.H, X = this.x * W, D = this.D, c = this.ctx, o = this.ox;
+    const W = this.W, H = this.H, X = this.x * W, D = this.D, c = this.ctx, o = this.ox, cols = this.cols, rows = this.rows;
+    const gw = cols * this.cw, gh = rows * this.ch;
     c.clearRect(0, 0, W, H);
-    if (X < -D || X > W + D || !(this.cS || this.cO)) return;
-    // the colour of every cell: the source's left of the line, the result's right of it, lifted a little so that dark parts still read
-    const im = this.kx.createImageData(this.cols, this.rows), d = im.data, split = X / this.cw;
-    for (let rr = 0, p = 0; rr < this.rows; rr++) for (let cc = 0; cc < this.cols; cc++, p += 4) {
-      const src = (cc + 0.5 < split ? this.cS : this.cO) || this.cS || this.cO;
-      d[p] = Math.min(255, src[p] * 0.92 + 34); d[p + 1] = Math.min(255, src[p + 1] * 0.92 + 34); d[p + 2] = Math.min(255, src[p + 2] * 0.92 + 34); d[p + 3] = 255;
+    if (X < -D || X > W + D || !(this.hS || this.hO)) return;
+    const qS = this.hS ? this.qS : this.qO, qO = this.hO ? this.qO : this.qS;
+    const x0 = Math.max(0, Math.floor(X - D)), x1 = Math.min(W, Math.ceil(X + D)), xm = Math.min(x1, Math.max(x0, X));
+    c.imageSmoothingEnabled = true;                // the source's colours left of the line, the result's right of it
+    for (const [q, a, b] of [[qS, x0, xm], [qO, xm, x1]]) {
+      if (b - a < 0.5) continue;
+      c.save(); c.beginPath(); c.rect(a, 0, b - a, H); c.clip();
+      c.drawImage(q, 0, 0, cols, rows, 0, 0, gw, gh);
+      c.restore();
     }
-    this.kx.putImageData(im, 0, 0);
+    c.fillStyle = 'rgba(8,10,11,.12)';
+    c.fillRect(x0, 0, x1 - x0, H);
+    const split = Math.max(0, Math.min(cols, Math.round(X / this.cw))), k = this.kx;
+    k.drawImage(qS, 0, 0);
+    if (split < cols) k.drawImage(qO, split, 0, cols - split, rows, split, 0, cols - split, rows);
     o.globalCompositeOperation = 'copy';
     o.drawImage(this.m, 0, 0);
     o.globalCompositeOperation = 'source-in';
     o.imageSmoothingEnabled = false;
-    o.drawImage(this.k, 0, 0, this.cols, this.rows, 0, 0, this.cols * this.cw, this.rows * this.ch);
-    o.globalCompositeOperation = 'destination-in';
-    o.fillStyle = this.fade(o, X, 1);
-    o.fillRect(0, 0, W, H);
-    c.fillStyle = this.fade(c, X, 0.9);            // the picture goes dark towards the line ...
-    c.fillRect(X - D, 0, 2 * D, H);
-    c.drawImage(this.o, 0, 0);                     // ... and its characters come up
+    o.drawImage(this.k, 0, 0, cols, rows, 0, 0, gw, gh);
+    o.globalCompositeOperation = 'source-atop';
+    o.fillStyle = 'rgba(255,255,255,.5)';
+    o.fillRect(x0, 0, x1 - x0, H);
+    c.drawImage(this.o, x0, 0, x1 - x0, H, x0, 0, x1 - x0, H);
+    c.globalCompositeOperation = 'destination-in'; // all of it fades out away from the line
+    c.fillStyle = this.fade(c, X, 1);
+    c.fillRect(0, 0, W, H);
+    c.globalCompositeOperation = 'source-over';
   }
   stop() { this.tw++; }
   to(x1, ms) {
