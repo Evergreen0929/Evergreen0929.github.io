@@ -391,12 +391,18 @@ function zoomClose() {
 }
 function zoomOpen(fr) {
   const g = fr.closest('.sync') || fr.closest('.vbox') || fr, box = zoom.querySelector('.zoom-in');
-  const items = g.classList.contains('frame') ? [g] : $$('.frame', g);
+  const frames = g.classList.contains('frame') ? [g] : $$('.frame', g);
+  const items = [];                 // a compare frame holds two clips, source over result: both are shown, source first
+  frames.forEach(f => {
+    if (f.hasAttribute('data-cmp')) items.push([f, f.querySelector('.cmp-src'), f.querySelector('.cmp-l.s')], [f, f.querySelector('.cmp-out'), f.querySelector('.cmp-l.o')]);
+    else items.push([f, f.querySelector('video'), f.parentNode.querySelector('figcaption')]);
+  });
   box.textContent = '';
   box.style.setProperty('--n', items.length);
-  const vs = items.map(f => {
-    const v0 = f.querySelector('video'), fig = document.createElement('figure'), v = document.createElement('video');
-    const cap = f.parentNode.querySelector('figcaption');
+  const vs = items.map(([f, v0, cap0]) => {
+    const fig = document.createElement('figure'), v = document.createElement('video');
+    let cap = cap0;
+    if (cap && cap.tagName !== 'FIGCAPTION') { cap = document.createElement('figcaption'); cap.innerHTML = cap0.innerHTML; if (cap0.classList.contains('o')) fig.className = 'res'; }
     v.muted = true; v.loop = true; v.playsInline = true; v.poster = v0.poster; v.src = v0.dataset.src || v0.currentSrc;
     if (f.style.aspectRatio) v.style.aspectRatio = f.style.aspectRatio;
     fig.appendChild(v);
@@ -416,6 +422,7 @@ function zoomOpen(fr) {
 if (zoom) {
   document.addEventListener('click', e => {
     const fr = e.target.closest && e.target.closest('main .frame');
+    if (fr && fr._dragged) { fr._dragged = false; return; }          // the end of a drag on a compare frame is not a click
     if (fr && !zoom.contains(fr)) zoomOpen(fr);
   });
   zoom.addEventListener('click', e => { if (!e.target.closest('figure')) zoomClose(); });
@@ -438,6 +445,104 @@ const hero = document.querySelector('.hero');
 const tpl = 'a';
 const heroText = () => $$('[data-scramble="manual"]', hero);
 const heroGV = () => $$('.gv[data-gv-manual]', hero).map(w => w._gv);
+
+/* ---------- before / after in one frame: the source lies over the result and is cut off at x (0..1 from the left), so
+   the source shows left of x and the result right of it. At x a narrow band of code characters keeps changing. The band
+   sweeps across once (source -> result), comes to rest in the middle, and follows the pointer while it is over the frame. */
+const cmps = [];
+class Cmp {
+  constructor(f) {
+    this.f = f; f._cmp = this; this.x = 1; this.tw = 0; this.busy = false; this.over = false; this.idleId = 0;
+    this.c = f.querySelector('canvas.cmp-band'); this.ctx = this.c.getContext('2d');
+    this.cells = []; this.rows = 0;
+    this.set(1);
+    const at = e => { const r = f.getBoundingClientRect(); return Math.min(0.97, Math.max(0.03, (e.clientX - r.left) / r.width)); };
+    let down = null;
+    f.addEventListener('pointermove', e => {
+      if (this.busy) return;
+      if (e.pointerType === 'mouse') { this.stop(); this.set(at(e)); return; }
+      if (down && Math.abs(e.clientX - down.x) > 6) { down.moved = true; f._dragged = true; this.stop(); this.set(at(e)); }
+    });
+    f.addEventListener('pointerdown', e => { if (e.pointerType !== 'mouse') down = { x: e.clientX, moved: false }; });
+    const up = () => { if (down && !down.moved) f._dragged = false; down = null; };
+    f.addEventListener('pointerup', up);
+    f.addEventListener('pointercancel', up);
+    f.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') { this.over = true; this.idleId++; } });
+    f.addEventListener('pointerleave', e => {
+      if (e.pointerType !== 'mouse') return;
+      this.over = false;
+      if (!this.busy) this.to(0.5, 380).then(ok => { if (ok) this.idle(2200); });
+    });
+  }
+  /* left alone, the band drifts slowly to one side and the other, so that source and result are each seen nearly whole
+     (also where there is no pointer to move it with) */
+  async idle(wait) {
+    const id = ++this.idleId;
+    if (RM) return;
+    await sleep(wait);
+    while (id === this.idleId && !this.over && !this.busy) {
+      for (const [x, ms, hold] of [[0.84, 2600, 1000], [0.16, 3800, 1700], [0.5, 2200, 2600]]) {
+        if (id !== this.idleId || this.over || this.busy) return;
+        if (!(await this.to(x, ms))) return;
+        await sleep(hold);
+      }
+    }
+  }
+  set(x) {
+    this.x = x;
+    this.f.style.setProperty('--x', x.toFixed(4));
+    this.f.classList.toggle('no-src', x < 0.2);
+    this.f.classList.toggle('no-out', x > 0.8);
+  }
+  stop() { this.tw++; }
+  to(x1, ms) {
+    const id = ++this.tw, x0 = this.x, t0 = performance.now();
+    return new Promise(res => {
+      const step = now => {
+        if (id !== this.tw) return res(false);
+        const k = Math.min(1, (now - t0) / ms), e = k * k * (3 - 2 * k);
+        this.set(x0 + (x1 - x0) * e);
+        if (k < 1) requestAnimationFrame(step); else res(true);
+      };
+      requestAnimationFrame(step);
+    });
+  }
+  reset() { this.idleId++; this.stop(); this.busy = false; this.set(RM ? 0.5 : 1); }
+  async sweep() {                    // the code passes over the source and leaves the result, then both stay in view
+    if (RM) { this.set(0.5); return; }
+    this.idleId++;
+    this.busy = true;
+    const ok = await this.to(0, 1500);
+    if (ok) { await sleep(900); await this.to(0.5, 760); }
+    this.busy = false;
+    if (ok && !this.over) this.idle(2600);
+  }
+  tick() {                           // a few characters of the band change
+    const r = this.c.getBoundingClientRect();
+    if (!r.height || r.bottom < 0 || r.top > innerHeight) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1), w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
+    const fs = 10 * dpr, ch = Math.round(12 * dpr), cw = w / 2, rows = Math.ceil(h / ch);
+    const x = this.ctx;
+    if (this.c.width !== w || this.c.height !== h || rows !== this.rows) {
+      this.c.width = w; this.c.height = h; this.rows = rows; this.cells = [];
+      x.fillStyle = 'rgba(10,12,13,.8)'; x.fillRect(0, 0, w, h);
+    }
+    x.font = '500 ' + fs + 'px ' + monoFam(); x.textAlign = 'center'; x.textBaseline = 'middle';
+    const n = rows * 2, first = !this.cells.length;
+    for (let i = 0; i < n; i++) {
+      if (!first && Math.random() > 0.22) continue;
+      const cx = (i % 2) * cw, cy = ((i / 2) | 0) * ch;
+      this.cells[i] = pick(NOISE);
+      x.clearRect(cx, cy, cw, ch);
+      x.fillStyle = 'rgba(10,12,13,.8)'; x.fillRect(cx, cy, cw, ch);
+      x.fillStyle = 'rgba(197,245,60,' + (0.5 + Math.random() * 0.5).toFixed(2) + ')';
+      x.fillText(this.cells[i], cx + cw / 2, cy + ch / 2);
+    }
+  }
+}
+$$('[data-cmp]').forEach(f => cmps.push(new Cmp(f)));
+if (cmps.length) setInterval(() => { if (!document.hidden) cmps.forEach(c => c.tick()); }, 110);
+const heroCmp = () => cmps.filter(c => hero && hero.contains(c.f));
 
 /* A: the whole hero is a field of changing characters -> they settle into the script -> the title forms out of them.
    Two canvases on one grid: the code below, the title's lit cells above. Fades are done by the browser (opacity), so a
@@ -586,6 +691,7 @@ const HERO = {
       heroText().forEach((el, i) => setTimeout(() => scramble(el, { dur: 520 }), 250 + i * 220));
       setTimeout(() => hero.classList.add('ready'), 500);
       heroGV().forEach((g, i) => setTimeout(() => g.run({ t0: 380, t1: 900 }), 700 + i * 170));
+      heroCmp().forEach((c, i) => setTimeout(() => c.sweep(), 1500 + i * 150));
     });
   },
 };
@@ -595,7 +701,8 @@ async function play() {
   playing = true;
   heroText().forEach(el => el.classList.remove('done', 'scr'));
   heroGV().forEach(g => g.cover());
-  try { await HERO[tpl](); } catch (e) { console.error(e); hero.classList.add('dim', 'titled', 'ready'); heroText().forEach(el => el.classList.add('done')); heroGV().forEach(g => g.finish()); }
+  heroCmp().forEach(c => c.reset());
+  try { await HERO[tpl](); } catch (e) { console.error(e); hero.classList.add('dim', 'titled', 'ready'); heroText().forEach(el => el.classList.add('done')); heroGV().forEach(g => g.finish()); heroCmp().forEach(c => c.set(0.5)); }
   playing = false;
 }
 $$('[data-replay]').forEach(b => b.addEventListener('click', () => { window.scrollTo({ top: 0 }); play(); }));
